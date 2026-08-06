@@ -143,6 +143,10 @@ If your account is not UID 1000, either create writable `data/zeek` and `data/su
 
 Run `docker compose ps`, then inspect `docker compose logs ingest`. Re-run `./scripts/analyze.sh pcaps/sample.pcap` and check its final counts. Confirm that the data view is `pcap-*` and widen the Discover time range: public samples often contain old timestamps.
 
+### Dashboards is healthy but `127.0.0.1:5601` refuses connections
+
+First restart or update Docker Desktop. Some Docker Desktop networking configurations do not activate a published host port for a container attached only to an internal network, even though Compose shows the correct `127.0.0.1` mapping. Do not work around this by attaching Dashboards to `agent_egress`; that would give the UI outbound internet access and weaken the lab boundary. If the issue persists, validate on Docker Engine for Linux and include `docker version`, `docker compose version`, and `docker compose ps` when asking for help.
+
 ### Resetting the lab
 
 `./scripts/reset.sh` asks for confirmation, stops containers, deletes the OpenSearch volume, and removes generated Zeek and Suricata logs. It deliberately keeps downloaded captures. For scripts or CI, use `./scripts/reset.sh --yes`.
