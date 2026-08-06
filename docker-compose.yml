@@ -130,6 +130,49 @@ services:
     networks:
       - analysis_net
 
+  opensearch-reader:
+    <<: *hardening
+    image: nginx:1.28.3-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+    user: "101:101"
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    volumes:
+      - ./opensearch-proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=101,gid=101
+      - /var/cache/nginx:rw,noexec,nosuid,nodev,size=16m,uid=101,gid=101
+      - /var/run:rw,noexec,nosuid,nodev,size=4m,uid=101,gid=101
+    networks:
+      - analysis_net
+      - agent_analysis_net
+
+  proxy:
+    <<: *hardening
+    image: ubuntu/squid:6.6-24.04_beta@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    user: "13:13"
+    entrypoint: ["/usr/sbin/squid"]
+    command: ["-N", "-f", "/etc/squid/squid.conf"]
+    volumes:
+      - ./proxy/squid.conf:/etc/squid/squid.conf:ro
+      - ./proxy/allowlist.conf:/etc/squid/allowlist.conf:ro
+    tmpfs:
+      - /run/squid:rw,noexec,nosuid,nodev,size=4m,uid=13,gid=13
+      - /var/log/squid:rw,noexec,nosuid,nodev,size=32m,uid=13,gid=13
+      - /var/spool/squid:rw,noexec,nosuid,nodev,size=32m,uid=13,gid=13
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /run/squid/squid.pid && kill -0 $$(cat /run/squid/squid.pid)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    networks:
+      proxy_net: {}
+      agent_egress:
+        # Squid's only default route must use the non-internal bridge.
+        gw_priority: 1
+
   agent:
     <<: *hardening
     build:
@@ -140,18 +183,33 @@ services:
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      HTTP_PROXY: http://proxy:3128
+      HTTPS_PROXY: http://proxy:3128
+      NO_PROXY: opensearch-reader,opensearch,localhost,127.0.0.1
+      http_proxy: http://proxy:3128
+      https_proxy: http://proxy:3128
+      no_proxy: opensearch-reader,opensearch,localhost,127.0.0.1
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1"
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false"
+      OTEL_SDK_DISABLED: "true"
       HOME: /home/node
-      OPENSEARCH_URL: http://opensearch:9200
+      OPENSEARCH_URL: http://opensearch-reader:8080
+    depends_on:
+      opensearch-reader:
+        condition: service_started
+      proxy:
+        condition: service_healthy
     working_dir: /workspace/data
     volumes:
       - ./pcaps:/workspace/pcaps:ro
       - ./data:/workspace/data:rw
     tmpfs:
-      - /tmp:rw,nosuid,nodev,size=512m
-      - /home/node:rw,nosuid,nodev,size=256m,uid=1000,gid=1000
+      - /tmp:rw,noexec,nosuid,nodev,size=512m
+      - /home/node:rw,noexec,nosuid,nodev,size=256m,uid=1000,gid=1000
     networks:
-      - analysis_net
-      - agent_egress
+      - agent_analysis_net
+      - proxy_net
 
   # Optional self-hosted Hermes Agent stub (not implemented by this project).
   # Before enabling, choose a trusted Hermes image and pin it by digest.
@@ -163,17 +221,24 @@ services:
   #     - ./pcaps:/workspace/pcaps:ro
   #     - ./data:/workspace/data:rw
   #   networks:
-  #     - analysis_net
-  #     - agent_egress
+  #     - agent_analysis_net
+  #     # Add a narrowly scoped route to the trusted Ollama endpoint when
+  #     # implementing this stub; do not attach it to agent_egress.
   #   security_opt:
   #     - no-new-privileges:true
 
 networks:
   analysis_net:
     internal: true
+  agent_analysis_net:
+    # The agent reaches only the read-only nginx facade on this network. It is
+    # not attached to analysis_net and cannot resolve opensearch directly.
+    internal: true
+  proxy_net:
+    # The agent can reach Squid here, but this network has no external route.
+    internal: true
   agent_egress:
-    # Only the interactive agent joins this bridge, so hosted CLI API calls can
-    # leave the machine without giving analyzers or OpenSearch internet access.
+    # Only Squid joins this bridge. The agent has no direct internet route.
 
 volumes:
   opensearch-data:

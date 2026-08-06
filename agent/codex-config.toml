@@ -1,0 +1,8 @@
+# OpenAI documents OTel export as opt-in and anonymous analytics separately.
+# Keep both disabled so the egress allowlist contains only auth and model APIs.
+[otel]
+exporter = "none"
+log_user_prompt = false
+
+[analytics]
+enabled = false

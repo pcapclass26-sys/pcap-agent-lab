@@ -32,7 +32,11 @@ RUN apt-get update \
         "@openai/codex@${CODEX_VERSION}" \
     && npm cache clean --force
 
+COPY --chown=node:node codex-config.toml /etc/pcap-agent/codex-config.toml
+COPY --chown=node:node entrypoint.sh /usr/local/bin/pcap-agent-entrypoint
+
 USER node
 WORKDIR /workspace/data
 
+ENTRYPOINT ["pcap-agent-entrypoint"]
 CMD ["bash"]

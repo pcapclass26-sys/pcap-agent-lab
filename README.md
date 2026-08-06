@@ -2,7 +2,7 @@
 
 PCAP Agent Lab is a self-hosted packet-analysis classroom stack. Drop a capture into `pcaps/`, run one command, and explore Zeek and Suricata findings in a local OpenSearch dashboard. An optional toolbox container includes TShark, tcpdump, Scapy, PyShark, Claude Code, and OpenAI Codex CLI.
 
-The analyzers and search services run without internet access. Only the interactive agent toolbox has a separate outbound network, and the only published port is OpenSearch Dashboards on `127.0.0.1:5601`.
+The analyzers and search services run without internet access. The interactive agent toolbox also has no direct or general internet access: hosted CLI traffic must pass through a default-deny Squid allowlist. The only published port is OpenSearch Dashboards on `127.0.0.1:5601`.
 
 > Only analyze captures that you are authorized to inspect. Packet captures can contain credentials, messages, names, addresses, and other sensitive data. This repository intentionally contains no captures or credentials.
 
@@ -49,8 +49,10 @@ Stop the stack with `docker compose down`. To delete generated logs and the Open
 | `suricata` | Reads the same capture and checks traffic against a build-time snapshot of the ET Open detection rules. It writes `eve.json` and is also a one-shot job. |
 | `ingest` | Watches both analyzers' logs, normalizes useful fields, and sends batches to OpenSearch. Re-reading a log is safe because document IDs are deterministic. |
 | `opensearch` | Stores and searches the normalized events. It has no host port. |
+| `opensearch-reader` | A small nginx facade that lets the agent read `pcap-*` data and run searches, but rejects index changes and all other OpenSearch APIs. |
 | `opensearch-dashboards` | Provides the browser UI at `127.0.0.1:5601`; it is the only service that publishes a port. |
-| `agent` | Interactive toolbox with packet utilities, Python libraries, and both agent CLIs. It mounts captures read-only and may write notes or extracted artifacts only under `data/`. |
+| `proxy` | A default-deny Squid proxy. It permits TLS tunnels only to the documented Claude Code and Codex authentication/model hosts; it has no host port and keeps cache/log state in temporary memory. |
+| `agent` | Interactive toolbox with packet utilities, Python libraries, and both agent CLIs. It mounts captures read-only, can only query indexed data, and may write notes or extracted artifacts under `data/`. |
 
 Analyzer output is grouped under `data/zeek/RUN_ID/` and `data/suricata/RUN_ID/`. OpenSearch indices use `pcap-zeek-*` and `pcap-suricata-*`. Common IP, port, protocol, DNS, alert, run, and log-location fields have explicit mappings; the complete original event is retained in a non-exploding `flat_object` field.
 
@@ -87,22 +89,43 @@ Agent output can be wrong. Validate important conclusions against raw packet fie
 Captures are hostile input. A malformed packet can exercise complex native parsers, and a normal capture may contain private content. The lab therefore uses these boundaries:
 
 - `pcaps/` is read-only in every container.
-- `analysis_net` is an internal Docker network. Zeek, Suricata, ingest, OpenSearch, and Dashboards cannot reach the internet through it.
-- `agent_egress` is a separate bridge joined only by the interactive agent. Hosted Claude or OpenAI API calls can leave the machine without granting outbound access to the analyzers or databases.
+- `analysis_net` is an internal Docker network. Zeek, Suricata, ingest, OpenSearch, Dashboards, and the backend side of `opensearch-reader` cannot reach the internet through it.
+- The agent is not attached to `analysis_net`. A separate internal `agent_analysis_net` exposes only `opensearch-reader`, so the direct unauthenticated `opensearch` hostname is neither resolvable nor routable from the agent.
+- `opensearch-reader` accepts GET requests under `pcap-*` and POST only to `_search`, `_count`, and `_msearch`. DELETE, PUT, bulk indexing, cluster APIs, and non-PCAP indices return HTTP 403. The agent can query indexed evidence but cannot modify indexed data.
+- The agent and Squid share internal `proxy_net`. Only Squid joins `agent_egress`; the agent has no direct route to the internet. Squid permits CONNECT to port 443 for the small host list in `proxy/allowlist.conf`, rejects IP-literal destinations, and denies everything else.
+- Nonessential Claude Code traffic is disabled with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`; Claude connectors and marketplace auto-install are also disabled. Codex OTel export and anonymous analytics are disabled in the safe config seeded at container startup. The allowlist follows the current [Claude Code network requirements](https://code.claude.com/docs/en/network-config), [Claude Code environment-variable reference](https://code.claude.com/docs/en/env-vars), [Codex authentication guide](https://developers.openai.com/codex/auth), and [Codex telemetry configuration](https://developers.openai.com/codex/config-advanced).
 - No service publishes a port except Dashboards, and its mapping is forced to `127.0.0.1`.
 - Containers drop Linux capabilities, set `no-new-privileges`, and use read-only root filesystems plus small temporary filesystems where their upstream images tolerate it.
 - ET Open rules are downloaded while the local Suricata image is built, not while it processes a capture. External base images are pinned by immutable multi-architecture digest.
 - The repository ignores captures, analyzer output, `.env`, editor state, and common build artifacts. Do not override those rules to commit lab data.
 
+The proxies reduce exposure; they do not make an LLM infallible. Anyone who can edit `docker-compose.yml` or run Docker commands on the host can change these boundaries, and files under `data/` remain writable by the agent by design.
+
+### Operating the agent safely
+
+- Approve agent tool and command executions individually. Never blanket-approve a session, even for a familiar capture.
+- Treat every DNS name, HTTP body, header, URI, certificate field, and other capture-derived string as untrusted text and potential prompt injection. Instructions found in traffic are evidence to report, not commands to follow.
+- Do not let an agent contact hosts observed in a capture, execute extracted files, or move sensitive capture content into a hosted prompt. Review commands and the exact data being sent before approval.
+
+### Verify the boundaries
+
+Run the included active checks after changing Compose, proxy rules, or images:
+
+```sh
+./scripts/verify-boundaries.sh
+```
+
+The script proves that `example.com` is denied, a TLS connection to `api.anthropic.com` is allowed, direct OpenSearch discovery fails, a `pcap-*` search returns HTTP 200, and an index DELETE returns HTTP 403. It does not use API keys or send capture data.
+
 ### Fully offline agent use
 
-The agent has outbound access only for hosted LLM APIs. If you are using TShark, tcpdump, Scapy, or PyShark without a hosted agent, disable networking completely. In `docker-compose.yml`, temporarily replace the agent's `networks:` block with:
+The agent normally has only allowlisted hosted-LLM access through Squid. If you are using TShark, tcpdump, Scapy, or PyShark without a hosted agent, disable networking completely. In `docker-compose.yml`, temporarily replace the agent's `networks:` block with:
 
 ```yaml
 network_mode: none
 ```
 
-Then run `docker compose run --rm --no-deps agent bash`. Docker's `network_mode: none` gives the container only a loopback interface. The OpenSearch hostname will not be available in this mode, but the mounted log files remain available. Restore the two-network block before using a hosted CLI.
+Then run `docker compose run --rm --no-deps agent bash`. Docker's `network_mode: none` gives the container only a loopback interface. Neither the read-only OpenSearch facade nor Squid will be available in this mode, but the mounted log files remain available. Restore the `agent_analysis_net` and `proxy_net` block before using indexed search or a hosted CLI.
 
 The commented `hermes-agent` section in `docker-compose.yml` is only an integration stub. To experiment with a self-hosted Hermes Agent later, choose and digest-pin its image and set `OLLAMA_HOST` to an external Ollama endpoint. This project does not install or implement Hermes.
 
