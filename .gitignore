@@ -1,0 +1,26 @@
+# Runtime packet data and generated analysis output
+data/
+pcaps/*.pcap*
+pcaps/*.cap
+pcaps/*.cap.gz
+
+# Local credentials and environment overrides
+.env
+.env.*
+!.env.example
+
+# Python, test, and build artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+dist/
+build/
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~

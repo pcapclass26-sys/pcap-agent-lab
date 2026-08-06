@@ -1,0 +1,184 @@
+name: pcap-agent-lab
+
+x-hardening: &hardening
+  init: true
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  zeek:
+    <<: *hardening
+    image: zeek/zeek:8.0.9@sha256:c7dfad9ab8296b2994d113222e77a22ebc9c8963b2b1200b798484ac923bc94f
+    profiles: [analysis]
+    user: "1000:1000"
+    environment:
+      PCAP_FILE: /pcaps/sample.pcap
+      RUN_ID: sample
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        test -r "$${PCAP_FILE}"
+        test -d "/logs/$${RUN_ID}"
+        cd "/logs/$${RUN_ID}"
+        exec zeek -C -r "$${PCAP_FILE}" LogAscii::use_json=T
+    volumes:
+      - ./pcaps:/pcaps:ro
+      - ./data/zeek:/logs:rw
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    networks:
+      - analysis_net
+
+  suricata:
+    <<: *hardening
+    build:
+      context: ./suricata
+    profiles: [analysis]
+    user: "1000:1000"
+    environment:
+      PCAP_FILE: /pcaps/sample.pcap
+      RUN_ID: sample
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        test -r "$${PCAP_FILE}"
+        test -d "/var/log/suricata/$${RUN_ID}"
+        exec suricata \
+          -r "$${PCAP_FILE}" \
+          -l "/var/log/suricata/$${RUN_ID}" \
+          -S /var/lib/suricata/rules/suricata.rules
+    volumes:
+      - ./pcaps:/pcaps:ro
+      - ./data/suricata:/var/log/suricata:rw
+      - suricata-config:/etc/suricata:ro
+      - suricata-rules:/var/lib/suricata:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+      - /run:rw,noexec,nosuid,nodev,size=16m
+    networks:
+      - analysis_net
+
+  opensearch:
+    <<: *hardening
+    image: opensearchproject/opensearch:3.7.0@sha256:44ba7ea58a319adf61c33ab16873f9ef5dbb30b291a832d375172f0b2d24e3c9
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data:rw
+      - opensearch-config:/usr/share/opensearch/config:rw
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+      - /usr/share/opensearch/logs:rw,noexec,nosuid,nodev,size=256m,uid=1000,gid=1000
+    networks:
+      - analysis_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  opensearch-dashboards:
+    <<: *hardening
+    # The upstream entrypoint removes its security plugin at startup. That
+    # operation requires a writable plugin directory in this image.
+    read_only: false
+    image: opensearchproject/opensearch-dashboards:3.7.0@sha256:1c9e0a50472123bd2cde615ffb7157ef436db794e082dba09e42c3a6d3ce91a3
+    environment:
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    volumes:
+      - dashboards-config:/usr/share/opensearch-dashboards/config:rw
+      - dashboards-data:/usr/share/opensearch-dashboards/data:rw
+    ports:
+      - "127.0.0.1:5601:5601"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+    networks:
+      - analysis_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5601/api/status >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  ingest:
+    <<: *hardening
+    build:
+      context: ./ingest
+    environment:
+      OPENSEARCH_URL: http://opensearch:9200
+      DATA_ROOT: /data
+      POLL_SECONDS: "1"
+      BULK_SIZE: "250"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    volumes:
+      - ./data:/data:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    networks:
+      - analysis_net
+
+  agent:
+    <<: *hardening
+    build:
+      context: ./agent
+    profiles: [tools]
+    stdin_open: true
+    tty: true
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      HOME: /home/node
+      OPENSEARCH_URL: http://opensearch:9200
+    working_dir: /workspace/data
+    volumes:
+      - ./pcaps:/workspace/pcaps:ro
+      - ./data:/workspace/data:rw
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
+      - /home/node:rw,nosuid,nodev,size=256m,uid=1000,gid=1000
+    networks:
+      - analysis_net
+      - agent_egress
+
+  # Optional self-hosted Hermes Agent stub (not implemented by this project).
+  # Before enabling, choose a trusted Hermes image and pin it by digest.
+  # hermes-agent:
+  #   image: <SELF_HOSTED_HERMES_IMAGE>@sha256:<DIGEST>
+  #   environment:
+  #     OLLAMA_HOST: ${OLLAMA_HOST}
+  #   volumes:
+  #     - ./pcaps:/workspace/pcaps:ro
+  #     - ./data:/workspace/data:rw
+  #   networks:
+  #     - analysis_net
+  #     - agent_egress
+  #   security_opt:
+  #     - no-new-privileges:true
+
+networks:
+  analysis_net:
+    internal: true
+  agent_egress:
+    # Only the interactive agent joins this bridge, so hosted CLI API calls can
+    # leave the machine without giving analyzers or OpenSearch internet access.
+
+volumes:
+  opensearch-data:
+  opensearch-config:
+  dashboards-config:
+  dashboards-data:
+  suricata-config:
+  suricata-rules:
