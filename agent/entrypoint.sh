@@ -7,5 +7,8 @@ mkdir -p "$HOME/.codex"
 if [ ! -e "$HOME/.codex/config.toml" ]; then
     cp /etc/pcap-agent/codex-config.toml "$HOME/.codex/config.toml"
 fi
+if [ ! -e "$HOME/.codex/AGENTS.md" ]; then
+    ln -s /workspace/AGENTS.md "$HOME/.codex/AGENTS.md"
+fi
 
 exec "$@"
