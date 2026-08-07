@@ -34,6 +34,10 @@ RUN apt-get update \
 
 COPY --chown=node:node codex-config.toml /etc/pcap-agent/codex-config.toml
 COPY --chown=node:node entrypoint.sh /usr/local/bin/pcap-agent-entrypoint
+# Keep the canonical runtime guidance on the image's read-only root filesystem.
+# Claude discovers CLAUDE.md while walking up from /workspace/data; the entrypoint
+# exposes the same AGENTS.md to Codex through its ephemeral global config folder.
+COPY --chown=node:node AGENTS.md CLAUDE.md /workspace/
 
 USER node
 WORKDIR /workspace/data

@@ -84,6 +84,12 @@ HTTP file extraction with TShark:
 
 Agent output can be wrong. Validate important conclusions against raw packet fields and analyzer logs.
 
+### Agent instruction context
+
+The agent image contains read-only runtime guidance at `/workspace/AGENTS.md`. Claude Code discovers `/workspace/CLAUDE.md`, which imports that guidance; the entrypoint links the same file into Codex's temporary global configuration. It documents the valid `pcap-zeek-*` and `pcap-suricata-*` index patterns, the read-only query surface, and the hostile-input rules so the CLIs do not waste time probing intentionally blocked cluster APIs.
+
+The files are loaded when a CLI session starts. After changing them, rebuild with `docker compose build agent`, exit the current CLI, and launch a new container with `docker compose run --rm agent claude` or `docker compose run --rm agent codex`. The instructions help the model use the lab correctly, but they are not a security boundary. nginx and Squid enforce the restrictions even if an agent ignores its context.
+
 ## Security model
 
 Captures are hostile input. A malformed packet can exercise complex native parsers, and a normal capture may contain private content. The lab therefore uses these boundaries:
@@ -165,6 +171,10 @@ If your account is not UID 1000, either create writable `data/zeek` and `data/su
 ### No events appear in Dashboards
 
 Run `docker compose ps`, then inspect `docker compose logs ingest`. Re-run `./scripts/analyze.sh pcaps/sample.pcap` and check its final counts. Confirm that the data view is `pcap-*` and widen the Discover time range: public samples often contain old timestamps.
+
+### The agent gets HTTP 403 from OpenSearch
+
+This is expected for cluster-level endpoints such as `/_cat/indices`, `/_aliases`, `/_mapping`, and root `/_search`. The agent can query only paths beginning with `/pcap-`. Use `pcap-zeek-*` or `pcap-suricata-*`; for example, `curl -sS "$OPENSEARCH_URL/pcap-*/_settings" | jq 'keys'` lists matching indices through the read-only facade. If a valid index-scoped `_search` returns HTTP 200 with no hits, check `./scripts/analyze.sh` and `docker compose logs ingest` on the host.
 
 ### Dashboards is healthy but `127.0.0.1:5601` refuses connections
 

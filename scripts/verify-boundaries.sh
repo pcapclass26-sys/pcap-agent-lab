@@ -14,6 +14,17 @@ fail() {
     exit 1
 }
 
+[ -r /workspace/AGENTS.md ] || fail "canonical runtime guidance is missing"
+[ -r /workspace/CLAUDE.md ] || fail "Claude runtime guidance is missing"
+[ ! -w /workspace/AGENTS.md ] || fail "canonical runtime guidance is writable"
+[ ! -w /workspace/CLAUDE.md ] || fail "Claude runtime guidance is writable"
+[ -L "$HOME/.codex/AGENTS.md" ] || fail "Codex guidance link is missing"
+[ "$(readlink "$HOME/.codex/AGENTS.md")" = /workspace/AGENTS.md ] || \
+    fail "Codex guidance link has the wrong target"
+grep -q "pcap-zeek-" /workspace/AGENTS.md || \
+    fail "runtime guidance does not document the permitted index pattern"
+printf "PASS: read-only CLI runtime guidance is installed\n"
+
 if curl -fsS --connect-timeout 10 --max-time 20 https://example.com/ >/dev/null 2>&1; then
     fail "the default-deny proxy allowed example.com"
 fi
